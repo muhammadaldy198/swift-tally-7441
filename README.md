@@ -2,38 +2,43 @@
 
 # swift-tally
 
-Entry for the make.fun bounty "Fastest top-10 word frequency sprint":
+A top-ten word counter built for make.fun:
 https://make.fun/bounty/u-bryanphan-fastest-top-10-word-frequency-sprint-in-b36d0636
 
-`node main.ts` reads the single `/input/<id>.in`, writes the ten most frequent words to
-`/output/<id>.out` as `word count` lines (count descending, then byte-wise ascending, prefix
-first). Plain JavaScript, Node standard library only.
+Run it with `node main.ts`. It takes the one file under `/input`, counts every
+word in it, and drops the ten commonest into `/output` as `word count` rows.
+Bigger counts come first; equal counts sort byte by byte, shorter prefix ahead.
+Nothing beyond Node's own library is loaded.
 
-## Design
+## How it stays fast
 
-Scoring is whole-process CPU net of a null entry, so the work is cutting the milliseconds
-the program itself adds beyond Node startup.
+The score is whole-process CPU with an empty entry subtracted, so every
+millisecond past Node startup is on the clock.
 
-- **One template literal.** Node strips TypeScript types token by token; the whole program
-  is one string passed to `new Function`, so the stripper sees a single token.
-- **Packed keys.** Words up to 12 letters pack 5 bits per letter into two integers
-  (6 + 6), so equality is two integer compares and no string is ever built while counting.
-- **Direct table for short words.** Words of up to 3 letters index a flat count array by
-  their packed value and skip hashing entirely; prose is full of them.
-- **Open-addressing table.** Longer words probe an Int32 index into stride-4 records
-  (key a, key b, count, offset). The table doubles when records pass 2.8x its size.
-- **Long words.** Past 12 letters the end is found with native `indexOf` for the next
-  space, bounded by the next LF, when the file holds no tab or CR. The key is a hash of
-  the first 12 letters, the length, and three sampled bytes (13th, middle, last); a hit
-  still compares the full bytes, so hash-collision pairs stay separate.
-- **Maglev from the first byte.** Two warm-up solves on small synthetic buffers complete
-  the type feedback, then `%OptimizeMaglevOnNextCall` compiles the real run up front.
-  Turbofan is disabled; its compile cost exceeds its gain at this size.
-- **Sentinel byte.** The buffer is allocated one byte long and terminated with a space,
-  so the scan loops need no end checks. `process.reallyExit(0)` skips teardown.
+- The program hides inside a single template literal handed to `new Function`.
+  Type stripping then walks one token instead of the whole source.
+- Short words never touch a hash table. Up to three letters pack into a flat
+  array index, and ordinary prose is mostly those.
+- Words up to twelve letters squeeze five bits per letter into two integers,
+  six and six, so matching a repeat costs two integer compares and builds no
+  strings at all while counting.
+- Longer words probe an open-addressing index over stride-four records holding
+  both packed keys, the count, and the first offset. The index doubles once
+  records outgrow it by the measured factor.
+- Past twelve letters, native search finds the word end, and the key mixes the
+  packed head, the length, and three sampled bytes: the thirteenth, the middle
+  one, and the last. Hits still compare every byte, so crafted hash collisions
+  can never merge two different words.
+- Two tiny synthetic solves warm the type feedback, then Maglev compiles the
+  real run before the first input byte. Turbofan stays off; compiling with it
+  costs more than it saves at this size.
+- A sentinel space past the end of the buffer removes end checks from the scan
+  loops, and the process exits without teardown work.
 
-## Tests
+## Checking it
 
-`node test.js` runs the program on 68 synthetic inputs (ties, prefix order, constructor,
-mixed whitespace, long shared-prefix words, counts past 65535, empty input, and 60 seeded
-fuzz texts with words up to 80 letters) and compares against a Map-based oracle.
+`node test.js` feeds 68 synthetic inputs through the program: ties, prefix
+ordering, the word constructor, mixed whitespace, long words sharing a prefix,
+counts beyond 65535, an empty file, and 60 seeded fuzz texts whose words run
+to 80 letters. Every output is compared with a plain Map-based oracle, and the script prints
+ALL PASS only when all 68 agree.
